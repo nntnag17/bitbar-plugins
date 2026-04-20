@@ -10,22 +10,16 @@
 """
 Tic Tac Toe BitBar plugin.
 
-Game state is persisted in ~/Library/Caches/tictactoe_state.json.
-Writes are atomic (write to sibling temp file, then os.replace) so a
-crash mid-write never leaves a corrupt state file.
+Game state is persisted in ~/Library/Caches/tictactoe_state.json (or the
+path given in $TICTACTOE_STATE_FILE). Writes are atomic (write to sibling
+temp file, then os.replace) so a crash mid-write never leaves a corrupt
+state file.
 
 Invocation modes:
   (no args)     - render the menu bar output
   move <0-8>    - place the current player's mark on the given cell index
   new           - start a new game
   abort         - abort the current game
-
-Board cell indices:
-  0 | 1 | 2
-  ---------
-  3 | 4 | 5
-  ---------
-  6 | 7 | 8
 """
 
 import json
@@ -39,6 +33,12 @@ STATE_FILE = os.environ.get(
     os.path.join(os.path.expanduser("~/Library/Caches"), "tictactoe_state.json"),
 )
 
+# Board cell indices:
+#   0 | 1 | 2
+#   ---------
+#   3 | 4 | 5
+#   ---------
+#   6 | 7 | 8
 WINNING_LINES = [
     (0, 1, 2), (3, 4, 5), (6, 7, 8),  # rows
     (0, 3, 6), (1, 4, 7), (2, 5, 8),  # cols
@@ -46,6 +46,20 @@ WINNING_LINES = [
 ]
 
 _REQUIRED_KEYS = {"board", "turn", "winner", "active"}
+
+# Player → color for UI rendering.
+PLAYER_COLORS = {"X": "red", "O": "blue"}
+
+# Turn-toggle lookup.
+_OPPONENT = {"X": "O", "O": "X"}
+
+# Common BitBar suffix for action buttons.
+_ACTION_SUFFIX = "terminal=false refresh=true"
+
+
+def _player_color(player):
+    """Return the UI color for a player symbol, falling back to gray."""
+    return PLAYER_COLORS.get(player, "gray")
 
 
 def default_state():
@@ -82,20 +96,22 @@ def load_state():
 
 def save_state(state):
     """Write state atomically: temp file + os.replace to avoid partial writes."""
-    dir_ = os.path.dirname(STATE_FILE)
+    # If STATE_FILE is a bare filename (no directory component), use CWD.
+    dir_ = os.path.dirname(STATE_FILE) or "."
     os.makedirs(dir_, exist_ok=True)
     fd, tmp_path = tempfile.mkstemp(dir=dir_, suffix=".json")
+    committed = False
     try:
         with os.fdopen(fd, "w") as f:
             json.dump(state, f)
         os.replace(tmp_path, STATE_FILE)
-    except OSError:
-        # Clean up temp file if replace failed
-        try:
-            os.unlink(tmp_path)
-        except OSError:
-            pass
-        raise
+        committed = True
+    finally:
+        if not committed:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
 
 
 def check_winner(board):
@@ -108,14 +124,11 @@ def check_winner(board):
     return None
 
 
-def render():
-    state = load_state()
-    board = state["board"]
-    turn = state["turn"]
-    winner = state["winner"]
-    active = state["active"]
+# ---------------------------------------------------------------------------
+# Rendering
+# ---------------------------------------------------------------------------
 
-    # --- Menu bar title ---
+def _render_title(winner, turn, active):
     if not active:
         print("TTT: Aborted")
     elif winner == "draw":
@@ -125,11 +138,8 @@ def render():
     else:
         print(f"TTT: {turn}'s turn")
 
-    print("---")
-    print("Tic Tac Toe | font=Menlo size=13")
-    print("---")
 
-    # --- Board: one visual row per line, then individual clickable cells ---
+def _render_board(board, in_progress):
     for row in range(3):
         # Visual summary row — use spaces as separator to avoid BitBar treating
         # | as an attribute delimiter inside the label.
@@ -144,40 +154,63 @@ def render():
             symbol = cell if cell != " " else "·"
             label = f"  [{row},{col}] {symbol}"
 
-            if active and winner is None and cell == " ":
+            if in_progress and cell == " ":
                 print(
                     f"{label} | bash={SCRIPT_PATH} param1=move param2={idx} "
-                    f"terminal=false refresh=true font=Menlo size=13 color=gray"
+                    f"{_ACTION_SUFFIX} font=Menlo size=13 color=gray"
                 )
             else:
-                color = "red" if cell == "X" else "blue" if cell == "O" else "gray"
-                print(f"{label} | font=Menlo size=13 color={color}")
+                print(
+                    f"{label} | font=Menlo size=13 "
+                    f"color={_player_color(cell)}"
+                )
 
-    print("---")
 
-    # --- Status ---
+def _render_status(winner, turn, active):
     if not active:
         print("Game aborted | color=gray")
     elif winner == "draw":
         print("It's a draw! | color=orange")
     elif winner:
-        print(f"Player {winner} wins! | color={'red' if winner == 'X' else 'blue'}")
+        print(f"Player {winner} wins! | color={_player_color(winner)}")
     else:
-        print(f"Player {turn}'s turn | color={'red' if turn == 'X' else 'blue'}")
+        print(f"Player {turn}'s turn | color={_player_color(turn)}")
 
-    print("---")
 
-    # --- Action buttons ---
-    if active and winner is None:
+def _render_actions(in_progress):
+    if in_progress:
         print(
             f"Abort Game | bash={SCRIPT_PATH} param1=abort "
-            f"terminal=false refresh=true color=red"
+            f"{_ACTION_SUFFIX} color=red"
         )
     print(
         f"New Game | bash={SCRIPT_PATH} param1=new "
-        f"terminal=false refresh=true color=green"
+        f"{_ACTION_SUFFIX} color=green"
     )
 
+
+def render():
+    state = load_state()
+    board = state["board"]
+    turn = state["turn"]
+    winner = state["winner"]
+    active = state["active"]
+    in_progress = active and winner is None
+
+    _render_title(winner, turn, active)
+    print("---")
+    print("Tic Tac Toe | font=Menlo size=13")
+    print("---")
+    _render_board(board, in_progress)
+    print("---")
+    _render_status(winner, turn, active)
+    print("---")
+    _render_actions(in_progress)
+
+
+# ---------------------------------------------------------------------------
+# Commands
+# ---------------------------------------------------------------------------
 
 def cmd_move(cell_idx):
     """Place the current player's mark on cell_idx if the move is legal."""
@@ -192,7 +225,7 @@ def cmd_move(cell_idx):
     if winner:
         state["winner"] = winner
     else:
-        state["turn"] = "O" if state["turn"] == "X" else "X"
+        state["turn"] = _OPPONENT[state["turn"]]
     save_state(state)
 
 
@@ -208,18 +241,26 @@ def cmd_abort():
     save_state(state)
 
 
-if __name__ == "__main__":
-    args = sys.argv[1:]
-    if not args:
+def main(argv):
+    """CLI entry point. argv is the list of args *excluding* the program name."""
+    if not argv:
         render()
-    elif args[0] == "move" and len(args) >= 2:
+        return
+    if argv[0] == "move" and len(argv) >= 2:
         try:
-            cmd_move(int(args[1]))
+            cmd_move(int(argv[1]))
         except ValueError:
-            print(f"tictactoe: invalid cell index: {args[1]!r}", file=sys.stderr)
-    elif args[0] == "new":
+            print(f"tictactoe: invalid cell index: {argv[1]!r}", file=sys.stderr)
+        return
+    if argv[0] == "new":
         cmd_new()
-    elif args[0] == "abort":
+        return
+    if argv[0] == "abort":
         cmd_abort()
-    else:
-        render()
+        return
+    # Unknown command: fall through to render so the menu bar keeps working.
+    render()
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
