@@ -12,14 +12,16 @@ import unittest
 from contextlib import redirect_stdout
 
 # Load the plugin module without executing __main__
-_PLUGIN_PATH = os.path.join(os.path.dirname(__file__), "..", "Games", "tictactoe.1s.py")
+_PLUGIN_PATH = os.path.abspath(
+    os.path.join(os.path.dirname(__file__), "..", "Games", "tictactoe.1s.py")
+)
 spec = importlib.util.spec_from_file_location("tictactoe", _PLUGIN_PATH)
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
 
 
 class _TmpStateFile:
-    """Mixin: redirect mod.STATE_FILE to a temp file for each test."""
+    """Mixin: redirect mod.STATE_FILE to a fresh temp file for each test."""
 
     def setUp(self):
         fd, self._tmp_path = tempfile.mkstemp(suffix=".json")
@@ -42,45 +44,35 @@ class TestCheckWinner(unittest.TestCase):
         self.assertIsNone(mod.check_winner([" "] * 9))
 
     def test_x_wins_top_row(self):
-        board = ["X", "X", "X", " ", " ", " ", " ", " ", " "]
-        self.assertEqual(mod.check_winner(board), "X")
+        self.assertEqual(mod.check_winner(["X", "X", "X", " ", " ", " ", " ", " ", " "]), "X")
 
     def test_o_wins_middle_row(self):
-        board = [" ", " ", " ", "O", "O", "O", " ", " ", " "]
-        self.assertEqual(mod.check_winner(board), "O")
+        self.assertEqual(mod.check_winner([" ", " ", " ", "O", "O", "O", " ", " ", " "]), "O")
 
     def test_x_wins_bottom_row(self):
-        board = [" ", " ", " ", " ", " ", " ", "X", "X", "X"]
-        self.assertEqual(mod.check_winner(board), "X")
+        self.assertEqual(mod.check_winner([" ", " ", " ", " ", " ", " ", "X", "X", "X"]), "X")
 
     def test_x_wins_left_col(self):
-        board = ["X", " ", " ", "X", " ", " ", "X", " ", " "]
-        self.assertEqual(mod.check_winner(board), "X")
+        self.assertEqual(mod.check_winner(["X", " ", " ", "X", " ", " ", "X", " ", " "]), "X")
 
     def test_o_wins_middle_col(self):
-        board = [" ", "O", " ", " ", "O", " ", " ", "O", " "]
-        self.assertEqual(mod.check_winner(board), "O")
+        self.assertEqual(mod.check_winner([" ", "O", " ", " ", "O", " ", " ", "O", " "]), "O")
 
     def test_x_wins_right_col(self):
-        board = [" ", " ", "X", " ", " ", "X", " ", " ", "X"]
-        self.assertEqual(mod.check_winner(board), "X")
+        self.assertEqual(mod.check_winner([" ", " ", "X", " ", " ", "X", " ", " ", "X"]), "X")
 
     def test_x_wins_main_diagonal(self):
-        board = ["X", " ", " ", " ", "X", " ", " ", " ", "X"]
-        self.assertEqual(mod.check_winner(board), "X")
+        self.assertEqual(mod.check_winner(["X", " ", " ", " ", "X", " ", " ", " ", "X"]), "X")
 
     def test_o_wins_anti_diagonal(self):
-        board = [" ", " ", "O", " ", "O", " ", "O", " ", " "]
-        self.assertEqual(mod.check_winner(board), "O")
+        self.assertEqual(mod.check_winner([" ", " ", "O", " ", "O", " ", "O", " ", " "]), "O")
 
     def test_draw(self):
         # X O X / O X O / O X O — no winner, board full
-        board = ["X", "O", "X", "O", "X", "O", "O", "X", "O"]
-        self.assertEqual(mod.check_winner(board), "draw")
+        self.assertEqual(mod.check_winner(["X", "O", "X", "O", "X", "O", "O", "X", "O"]), "draw")
 
     def test_no_winner_partial_board(self):
-        board = ["X", "O", " ", " ", "X", " ", " ", " ", " "]
-        self.assertIsNone(mod.check_winner(board))
+        self.assertIsNone(mod.check_winner(["X", "O", " ", " ", "X", " ", " ", " ", " "]))
 
 
 # ---------------------------------------------------------------------------
@@ -324,20 +316,18 @@ class TestRenderOutput(_TmpStateFile, unittest.TestCase):
         output = self._capture_render()
         self.assertIn("draw", output.lower())
 
-    def test_render_visual_row_no_pipe_in_label(self):
-        """Visual row labels must not contain | to avoid BitBar attribute parsing."""
+    def test_render_visual_rows_have_no_pipe_in_label(self):
+        """Visual row lines (font=Menlo size=16) must not have | in their label part."""
         output = self._capture_render()
-        lines = output.splitlines()
-        for line in lines:
-            # Lines that are pure visual rows (contain ·) should not have | in the label part
-            label_part = line.split(" | ")[0]
-            if "·" in label_part or ("X" in label_part and "O" not in label_part):
-                # The label itself should not contain a pipe
-                self.assertNotIn("|", label_part, f"Pipe found in label: {line!r}")
+        for line in output.splitlines():
+            if "font=Menlo size=16" in line:
+                # Everything before the first ' | ' is the label
+                label = line.split(" | ")[0]
+                self.assertNotIn("|", label, f"Pipe found in visual row label: {line!r}")
 
 
 # ---------------------------------------------------------------------------
-# CLI dispatch integration tests
+# CLI dispatch (subprocess) tests
 # ---------------------------------------------------------------------------
 
 class TestCLIDispatch(unittest.TestCase):
@@ -346,77 +336,62 @@ class TestCLIDispatch(unittest.TestCase):
     def setUp(self):
         fd, self._tmp_path = tempfile.mkstemp(suffix=".json")
         os.close(fd)
-        os.unlink(self._tmp_path)  # let the plugin create it
+        os.unlink(self._tmp_path)  # let the plugin create it on first write
 
     def tearDown(self):
         if os.path.exists(self._tmp_path):
             os.unlink(self._tmp_path)
 
     def _run(self, *args):
-        env = os.environ.copy()
-        # Monkey-patch STATE_FILE via a wrapper isn't possible from CLI, so we
-        # patch the source path at import time by passing the path as an env var
-        # and reading it in the plugin. Instead, we directly manipulate the file
-        # by pre-writing state and pointing STATE_FILE via a subclass approach.
-        # For CLI tests we use a simpler approach: run the script and check the
-        # state file at the default location, but override it via a small wrapper.
-        result = subprocess.run(
+        """Run the plugin script with TICTACTOE_STATE_FILE pointing to the temp file."""
+        return subprocess.run(
             [sys.executable, _PLUGIN_PATH] + list(args),
-            capture_output=True, text=True,
-            env={**os.environ, "_TICTACTOE_STATE_FILE": self._tmp_path},
+            capture_output=True,
+            text=True,
+            env={**os.environ, "TICTACTOE_STATE_FILE": self._tmp_path},
         )
-        return result
 
-    def test_new_creates_state_file(self):
-        # Patch STATE_FILE in the module for this test via direct manipulation
-        orig = mod.STATE_FILE
-        mod.STATE_FILE = self._tmp_path
-        try:
-            mod.cmd_new()
-            self.assertTrue(os.path.exists(self._tmp_path))
-            state = mod.load_state()
-            self.assertEqual(state, mod.default_state())
-        finally:
-            mod.STATE_FILE = orig
-
-    def test_abort_via_module(self):
-        orig = mod.STATE_FILE
-        mod.STATE_FILE = self._tmp_path
-        try:
-            mod.cmd_new()
-            mod.cmd_abort()
-            state = mod.load_state()
-            self.assertFalse(state["active"])
-        finally:
-            mod.STATE_FILE = orig
-
-    def test_move_via_module(self):
-        orig = mod.STATE_FILE
-        mod.STATE_FILE = self._tmp_path
-        try:
-            mod.cmd_new()
-            mod.cmd_move(0)
-            state = mod.load_state()
-            self.assertEqual(state["board"][0], "X")
-        finally:
-            mod.STATE_FILE = orig
-
-    def test_render_no_args_exits_zero(self):
-        """Running the script with no args should exit 0 and produce output."""
-        orig = mod.STATE_FILE
-        mod.STATE_FILE = self._tmp_path
-        try:
-            mod.cmd_new()
-        finally:
-            mod.STATE_FILE = orig
-
-        result = subprocess.run(
-            [sys.executable, _PLUGIN_PATH],
-            capture_output=True, text=True,
-        )
-        # Output should contain the menu bar title
-        self.assertIn("TTT:", result.stdout)
+    def test_new_creates_valid_state_file(self):
+        result = self._run("new")
         self.assertEqual(result.returncode, 0)
+        self.assertTrue(os.path.exists(self._tmp_path))
+        with open(self._tmp_path) as f:
+            data = json.load(f)
+        self.assertEqual(data["board"], [" "] * 9)
+        self.assertTrue(data["active"])
+
+    def test_move_updates_state_file(self):
+        self._run("new")
+        result = self._run("move", "4")
+        self.assertEqual(result.returncode, 0)
+        with open(self._tmp_path) as f:
+            data = json.load(f)
+        self.assertEqual(data["board"][4], "X")
+
+    def test_abort_sets_inactive_in_state_file(self):
+        self._run("new")
+        result = self._run("abort")
+        self.assertEqual(result.returncode, 0)
+        with open(self._tmp_path) as f:
+            data = json.load(f)
+        self.assertFalse(data["active"])
+
+    def test_render_no_args_exits_zero_and_outputs_title(self):
+        self._run("new")
+        result = self._run()
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("TTT:", result.stdout)
+
+    def test_invalid_move_arg_exits_zero(self):
+        self._run("new")
+        result = self._run("move", "notanumber")
+        self.assertEqual(result.returncode, 0)  # should not crash
+
+    def test_unknown_arg_falls_through_to_render(self):
+        self._run("new")
+        result = self._run("unknown_command")
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("TTT:", result.stdout)
 
 
 if __name__ == "__main__":

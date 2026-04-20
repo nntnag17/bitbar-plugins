@@ -34,8 +34,9 @@ import sys
 import tempfile
 
 SCRIPT_PATH = os.path.abspath(__file__)
-STATE_FILE = os.path.join(
-    os.path.expanduser("~/Library/Caches"), "tictactoe_state.json"
+STATE_FILE = os.environ.get(
+    "TICTACTOE_STATE_FILE",
+    os.path.join(os.path.expanduser("~/Library/Caches"), "tictactoe_state.json"),
 )
 
 WINNING_LINES = [
